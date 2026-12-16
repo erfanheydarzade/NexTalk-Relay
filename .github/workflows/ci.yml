@@ -139,7 +139,7 @@ jobs:
 
       - name: Tests (ABI v1 conformance, sandbox, policy, reproducibility)
         working-directory: transports
-        run: node --test test/wasm-package.test.mjs
+        run: node --test test/wasm-package.test.mjs test/registry.test.mjs
 
       - name: Build
         working-directory: transports
