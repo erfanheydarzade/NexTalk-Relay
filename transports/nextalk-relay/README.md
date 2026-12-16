@@ -35,6 +35,33 @@ Build from source only if you want to change the bridge (see [Build & package](#
 
 ---
 
+## Easy install (install by name)
+
+The release also ships a **signed install descriptor**, so nobody has to find,
+download and checksum a file by hand:
+
+```bash
+# once: trust the publisher after verifying its fingerprint out of band
+nextalk registry trust nextalk --key <base64 public key from registry/publishers.json>
+
+# then, on any machine:
+nextalk transport install nextalk-relay --enable
+nextalk transport info nextalk-relay          # preview; installs nothing
+```
+
+The descriptor is `extension.json` + `extension.json.sig` in the release
+assets, generated from the packages themselves by
+`transports/tools/registry.mjs` and signed with the publisher key held in the
+release workflow's `NTXREG_SIGNING_KEY` secret. The client verifies the
+signature, then the artifact SHA-256, then the package's own manifest against
+what was signed; a package that promises more than the descriptor is refused.
+
+The browser uses the same descriptor: `NexTalk.registry.install("nextalk-relay")`
+picks the `wasm` artifact (the in-tab loopback build, which keeps its own id
+`nextalk-relay-wasm` as a per-artifact override).
+
+Standard and trust model: `NexTalk/docs/extension-registry.md`.
+
 ## Quick start: chat by peer ID
 
 This is what most people want: `peer connect <peer-id>` and `message send`.

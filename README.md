@@ -107,6 +107,8 @@ cd transports/nextalk-relay && ./package.sh      # -> nextalk-relay.ntx   (Windo
 
 ```bash
 nextalk transport install nextalk-relay.ntx --enable
+# …or install by name from the signed release descriptor:
+nextalk transport install nextalk-relay --enable
 nextalk transport config nextalk-relay '{"router_url":"https://<your-router>.workers.dev"}'
 ```
 
