@@ -1,0 +1,98 @@
+{
+  "$schema": "https://raw.githubusercontent.com/erfanheydarzade/NexTalk/main/docs/schemas/plugin-installer-v1.schema.json",
+  "spec_version": "1",
+  "plugin": {
+    "id": "nextalk-relay",
+    "name": "NexTalk Relay",
+    "description": "Install the NexTalk-Relay courier transport. The browser package is a local loopback demonstration, not a remote relay client."
+  },
+  "release": {
+    "provider": "github",
+    "repository": "erfanheydarzade/NexTalk-Relay",
+    "tag_prefix": "v",
+    "checksum_asset": "nextalk-relay_checksums.txt",
+    "attestation": "github-actions"
+  },
+  "artifacts": {
+    "native": {
+      "package_id": "nextalk-relay",
+      "capabilities": [
+        "message"
+      ],
+      "permissions": [
+        "network",
+        "storage"
+      ],
+      "assets": {
+        "linux-amd64": "nextalk-relay_{version}_linux_amd64.ntx",
+        "linux-arm64": "nextalk-relay_{version}_linux_arm64.ntx",
+        "linux-armv7": "nextalk-relay_{version}_linux_armv7.ntx",
+        "darwin-amd64": "nextalk-relay_{version}_darwin_amd64.ntx",
+        "darwin-arm64": "nextalk-relay_{version}_darwin_arm64.ntx",
+        "windows-amd64": "nextalk-relay_{version}_windows_amd64.ntx"
+      }
+    },
+    "browser": {
+      "package_id": "nextalk-relay-wasm",
+      "asset": "nextalk-relay-wasm_{version}_browser.ntx",
+      "runtime": "wasm32",
+      "mode": "loopback-demo",
+      "host_api": 3,
+      "capabilities": [
+        "message"
+      ],
+      "permissions": [],
+      "limitations": [
+        "This browser artifact is an in-tab loopback queue. It does not connect to a Relay Router or shard."
+      ]
+    }
+  },
+  "flows": {
+    "native": {
+      "inputs": [
+        {
+          "id": "router_url",
+          "type": "router-url",
+          "label": "Relay Router URL",
+          "required": true,
+          "allow_loopback_http": true
+        }
+      ],
+      "steps": [
+        {
+          "action": "install_disabled",
+          "artifact": "native"
+        },
+        {
+          "action": "set_config",
+          "values": {
+            "router_url": {
+              "input": "router_url"
+            }
+          }
+        },
+        {
+          "action": "enable",
+          "requires_confirmation": true
+        },
+        {
+          "action": "register_identity",
+          "router_input": "router_url"
+        }
+      ]
+    },
+    "browser": {
+      "inputs": [],
+      "steps": [
+        {
+          "action": "install_disabled",
+          "artifact": "browser"
+        },
+        {
+          "action": "enable",
+          "requires_confirmation": true
+        }
+      ]
+    }
+  }
+}
