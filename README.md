@@ -11,7 +11,7 @@ NexTalk-Relay is **not a chat server**. It never sees plaintext, never stores id
 
 - [Prebuilt packages](#prebuilt-packages-no-build-needed) · [Which setup do I need?](#which-setup-do-i-need)
 - [Troubleshooting](#troubleshooting)
-- [Quick start: standalone shard](#quick-start-standalone-shard) · [Quick start: chat by peer ID (`.ntx`)](#quick-start-chat-by-peer-id-with-the-ntx-transport)
+- [Quick start: single Worker](#quick-start-single-worker-combined) · [Quick start: chat by peer ID (`.ntx`)](#quick-start-chat-by-peer-id-with-the-ntx-transport)
 - [Local development](#local-development) · [API reference](#api-reference)
 - [Security model](#security-model) · [Scaling to multiple shards](#scaling-to-multiple-shards)
 - [Configuration reference](#configuration-reference) · [Repository structure](#repository-structure) · [Releasing](#releasing)
@@ -33,7 +33,7 @@ The relay only ever sees ciphertext-shaped JSON envelopes and the sender's Ed255
 
 ## Prebuilt packages (no build needed)
 
-The NexTalk transport (`.ntx`) is already built for you. Download it from the [**Releases page**](https://github.com/erfanheydarzade/NexTalk-Relay/releases/latest): there is one `.ntx` per OS/CPU, a browser `.wasm` demo package, and a SHA-256 checksum file. You only need Go if you want to change the bridge. Install steps are in the [quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport).
+The NexTalk transport (`.ntx`) is already built for you. Download it from the [**Releases page**](https://github.com/erfanheydarzade/NexTalk-Relay/releases/latest): there is one `.ntx` per OS/CPU, a browser demo package (`nextalk-relay-wasm_<version>_browser.ntx`), and a SHA-256 checksum file (`nextalk-relay_checksums.txt`). You only need Go if you want to change the bridge. Install steps are in the [quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport).
 
 The Cloudflare Workers (shard, router, combined) are deployed from this repo's source with `wrangler`; the releases also include the tagged Worker source.
 
@@ -45,28 +45,31 @@ This repo contains **three deployables**: a **shard** (stores mailboxes), a **ro
 
 | I want to… | Deploy | Client side |
 |---|---|---|
-| Try it, or use the built-in `worker` mode of the NexTalk CLI | **Shard** only | `nextalk worker listen` with `WORKER_URL` pointing at the shard |
+| Try it, or use the built-in `worker` mode of the NexTalk CLI | The **combined** Worker (or router + shard) | `nextalk worker listen` with `WORKER_URL` pointing at the router (or the combined Worker) |
 | Chat by **peer ID** (`peer connect <id>`, `message send`) through the installable NexTalk transport | **Router + shard**, or the **combined** Worker | Install `nextalk-relay.ntx`, then `transport register-identity` ([quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport)) |
 | Scale beyond one KV namespace, possibly across Cloudflare accounts | Several **shards** + one **router** | Same as above ([scaling](#scaling-to-multiple-shards)) |
 
-The `.ntx` transport needs the **router**: its `register` and `resolve` calls go to the router, not to a bare shard.
+Every client mode needs a **router** (or the combined Worker): `register` and `resolve` go to the router, and a bare shard cannot create mailboxes because its `/create` only accepts capabilities signed by the router.
 
 ---
 
-## Quick start: standalone shard
+## Quick start: single Worker (combined)
 
-The fastest path to a working relay for personal use or testing.
+The fastest path to a working relay for personal use or testing: one Worker, one KV namespace, no separate router.
 
 ### 1. Prerequisites
 - A [Cloudflare account](https://dash.cloudflare.com/sign-up) (free tier is enough)
 - [Node.js](https://nodejs.org/) and `npm`
 - [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/): `npm install -g wrangler`
+- Python 3 with `cryptography` (`pip install cryptography`) to run `scripts/generate.py`
 
 ### 2. Clone and configure
 ```bash
 git clone https://github.com/erfanheydarzade/NexTalk-Relay.git
-cd NexTalk-Relay/shard
+cd NexTalk-Relay
+python3 scripts/generate.py        # prints SERVER_SECRET, ROUTER_SIGNING_KEY, ROUTER_SIGNING_PUBLIC, ROUTER_SHARED_SECRET
 
+cd combined
 cp wrangler.toml.example wrangler.toml
 ```
 
@@ -74,21 +77,22 @@ cp wrangler.toml.example wrangler.toml
 ```bash
 wrangler kv namespace create MAILBOX_KV
 ```
-Copy the returned `id` into `wrangler.toml` under `[[kv_namespaces]]`.
+Copy the returned `id` into `wrangler.toml` under `[[kv_namespaces]]`. Also set `ROUTER_SIGNING_PUBLIC` under `[vars]` to the public key from step 2, and `SHARD_URLS` to this Worker's own URL once you know it (see `combined/wrangler.toml.example`).
 
 ### 4. Set required secrets
 ```bash
 wrangler secret put SERVER_SECRET
-wrangler secret put ADMIN_SECRET
+wrangler secret put ROUTER_SIGNING_KEY
+wrangler secret put ROUTER_SHARED_SECRET   # optional: protects /status and admin endpoints
 ```
-`SERVER_SECRET` derives mailbox IDs from public keys via HMAC, so treat it like any other credential and **don't rotate it casually**: changing it orphans every existing mailbox. `ADMIN_SECRET` is reserved for future admin operations.
+`SERVER_SECRET` derives mailbox IDs from public keys via HMAC, so treat it like any other credential and **don't rotate it casually**: changing it orphans every existing mailbox.
 
 ### 5. Deploy
 ```bash
 wrangler deploy
 ```
 
-You now have a working relay at `https://<your-worker-name>.<your-subdomain>.workers.dev`. Point your NexTalk client's worker config at this URL.
+You now have a working relay at `https://<your-worker-name>.<your-subdomain>.workers.dev`. Point your NexTalk client's `WORKER_URL` (or the transport's `router_url`) at this URL. To run a separate router and shards instead, see [Scaling to multiple shards](#scaling-to-multiple-shards).
 
 ---
 
@@ -144,7 +148,7 @@ message send <PEER> hello
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `recipient mailbox is not registered on the relay` | The **peer** has no identity mailbox on this router. | They run `transport register-identity` against the **same** router. Check with `transport resolve --to <their-id>`. |
-| Registered, but resolve still says "not confirmed to exist" | You registered on a different router (for example local vs deployed), or the router's `SERVER_SECRET` changed. Mailbox IDs are `HMAC(pubkey, SERVER_SECRET)`, so they differ per router. | Use one router URL everywhere; register again after any secret change. |
+| Registered, but resolve still says "not confirmed to exist" | You registered on a different router (for example local vs deployed), or the router's `SERVER_SECRET` changed. Mailbox IDs are an HMAC of the pubkey keyed with `SERVER_SECRET`, so they differ per router. | Use one router URL everywhere; register again after any secret change. |
 | `unknown mailbox alias` / `replay attach …` on every command | NexTalk's saved attachments are stale after you reset the router/shard or wiped local data. | `transport detach nextalk-relay --mailbox <32-hex>` for each, then register again (see the transport README). |
 | Router can't reach the shard locally | Router and shard both default to port 8787. | Start the shard with `--port 8788`. See [Local development](#local-development). |
 | `timestamp outside allowed skew` / `401` | Client clock differs from the server by more than `MAX_CLOCK_SKEW` (30 s). | Fix the system clock. |
@@ -163,7 +167,7 @@ Run the router and shard side by side:
 
 - Set the shard's `SELF_URL` and the router's `SHARD_URLS` to the `8788` address.
 - `wrangler dev` keeps its data under `.wrangler/state`. Deleting it, or changing `SERVER_SECRET`, invalidates every registration. Clear NexTalk's stale attachments and register again.
-- A standalone shard on its own serves the same routes on `http://localhost:8787`.
+- The combined Worker (`wrangler dev` in `combined/`) serves both the router and shard routes on one address, `http://127.0.0.1:8787` by default.
 
 ---
 
@@ -173,37 +177,45 @@ All responses are JSON. CORS is intentionally open (`Access-Control-Allow-Origin
 
 ### Shard
 
-#### `POST /create`
-Create (or no-op if it already exists) a mailbox for a pubkey.
+Shards are addressed by opaque `mailbox_id` and never learn the recipient's pubkey. Only the router calls `/create`; clients call `/send`, `/read` and `/exists` directly on the shard the router handed them.
+
+#### `POST /create` (router only)
+Create (or no-op if it already exists) a mailbox. The request must carry a capability signed by the router (`ROUTER_SIGNING_KEY`, verified with `ROUTER_SIGNING_PUBLIC`).
 
 ```jsonc
-// Request body
+// Request body (v2 capability)
 {
-  "pubkey": "<64-char lowercase hex Ed25519 pubkey>",
-  "timestamp": "<unix ms as string>",
-  "signature": "<128-char hex Ed25519 signature over 'pubkey:timestamp'>"
+  "mailbox_id": "<hex, 16-128 chars>",
+  "read_secret_hash": "<64-char hex SHA-256 of the read_secret>",
+  "cap_version": 2,
+  "client_pubkey": "<64-char hex>",
+  "cap_nonce": "<string>",
+  "cap_exp": 1735689600000,
+  "cap_sig": "<router signature>",
+  "replica_shard_urls": ["https://..."]
 }
 ```
 ```jsonc
 // Response. expires_in reflects MAILBOX_TTL_SECONDS (the mailbox record's
 // sliding TTL), not the shorter message-backlog TTL
-{ "read_token": "<mailbox id>", "expires_in": 31536000, "created": true }
+{ "mailbox_id": "<mailbox id>", "expires_in": 31536000, "created": true }
 ```
-Calling `/create` again on an existing mailbox is not an error. It counts as activity and slides the mailbox's TTL forward, same as `/send` or `/read`.
+Calling `/create` again on an existing mailbox is not an error: it returns `"created": false` and slides the mailbox's TTL forward, same as `/send` or `/read`. The legacy v1 capability format (without `cap_version`) is still accepted.
 
 #### `POST /send`
-Deliver an encrypted envelope to a recipient's mailbox. The signature binds sender identity to this exact recipient and message content, so a captured signature can't be replayed elsewhere.
+Deliver an encrypted envelope to a mailbox. The signature binds the sender's identity to this exact mailbox and message content, so a captured signature can't be replayed elsewhere.
 
 ```jsonc
 // Request body
 {
-  "pubkey": "<recipient's 64-char hex pubkey>",
+  "mailbox_id": "<recipient's opaque mailbox id>",
   "message": "<ciphertext / JSON envelope as a string>",
   "sender": {
     "pubkey": "<sender's 64-char hex pubkey>",
     "timestamp": "<unix ms as string>",
-    "signature": "<hex sig over 'send:<senderPubkey>:<recipientPubkey>:<timestamp>:<sha256(message)>'>"
-  }
+    "signature": "<hex sig over 'send:<senderPubkey>:<mailboxId>:<timestamp>:<sha256(message)>'>"
+  },
+  "request_id": "<optional; if present the response is shard-signed>"
 }
 ```
 ```jsonc
@@ -211,16 +223,21 @@ Deliver an encrypted envelope to a recipient's mailbox. The signature binds send
 { "success": true, "queued": 3 }
 ```
 
-#### `GET /read?pubkey=&timestamp=&signature=&peek=`
-Burn-after-read by default: fetching a mailbox empties it. Pass `peek=1` to read without consuming.
+#### `GET /read?mailbox_id=&read_secret=&peek=&request_id=`
+Authenticated by the `read_secret` capability handed out at registration (the shard compares its SHA-256 to the stored hash), not by a signature. Burn-after-read by default: fetching a mailbox empties it. Pass `peek=1` to read without consuming.
 
 ```jsonc
 // Response
 { "messages": [ { "id": "...", "time": 173..., "message": "...", "senderPubkey": "..." } ], "count": 1, "createdAt": 173..., "consumed": true }
 ```
 
+#### `GET /exists?mailbox_id=`
+Returns `{ "exists": true }` if a mailbox with this opaque id exists on the shard, otherwise `404`. This is how the router confirms a mailbox without learning anything about its owner.
+
 #### `GET /health`
 Liveness + KV-reachability probe. If `ROUTER_SHARED_SECRET` is set, requires `Authorization: Bearer <secret>`; this is what the router uses to check a shard before routing to it.
+
+Shards also expose `GET /routing_table.json` (the cached, router-signed table) and the internal/admin routes `/server_hello`, `/internal/routing_table`, `/internal/replicate`, `/admin/shard_info`, `/admin/register` and `/admin/rotate_key`; see the header of [`shard/worker.js`](shard/worker.js).
 
 ### Router
 
@@ -231,16 +248,16 @@ Liveness + KV-reachability probe. If `ROUTER_SHARED_SECRET` is set, requires `Au
 | `GET /routing_table.json` | The signed routing table (shard list, version). |
 | `GET /status` | Aggregate health of every configured shard. |
 
-Shard self-registration and admin routes (`/server_hello`, `/pow_challenge`, `/register_shard`, `/rotate_shard_key`, `/admin/*`) are covered in [`router/router.js`](router/router.js)'s header.
+Shard self-registration and admin routes (`/server_hello`, `/pow_challenge`, `/register_shard`, `/rotate_shard_key`, `/admin/push_routing_table`, `/admin/config`) are covered in [`router/router.js`](router/router.js)'s header.
 
 ---
 
 ## Security model
 
 - **No plaintext, ever.** The relay stores whatever opaque string a client sends as `message`; it has no keys to decrypt anything.
-- **Mailbox IDs are not public keys.** IDs are `HMAC-SHA256(pubkey, SERVER_SECRET)`, so knowing someone's pubkey doesn't let you enumerate or guess their mailbox ID without the server secret. Behind a router, the shard never learns the pubkey at all.
-- **Every write is signed.** `/create`, `/send` and the router's `/register` require an Ed25519 signature over a specific, purpose-bound message. This stops both spoofed sends and replaying a captured request against a different recipient.
-- **Replay protection.** Every `(pubkey, timestamp, signature)` triple is cached in KV for the clock-skew window, so it can't be reused even if intercepted.
+- **Mailbox IDs are not public keys.** IDs are `HMAC-SHA256` of the pubkey keyed with `SERVER_SECRET` (held only by the router), so knowing someone's pubkey doesn't let you enumerate or guess their mailbox ID without the server secret. The shard never learns the recipient's pubkey at all.
+- **Every write is authenticated.** `/send` and the router's `/register` require an Ed25519 signature over a specific, purpose-bound message, and the shard's `/create` requires a capability signed by the router. This stops both spoofed sends and replaying a captured request against a different recipient.
+- **Replay protection.** Every `(pubkey, timestamp, signature)` triple is cached in KV for the clock-skew window (at least 60 s, the KV minimum), so it can't be reused even if intercepted.
 - **Burn-after-read.** Reading a mailbox empties it by default; nothing lingers longer than necessary.
 - **Two-tier, TTL-bounded storage.** Unread message backlogs expire after `TTL_SECONDS` (default 14 days) of no one reading them, independent of the mailbox itself. The mailbox record (its pubkey-to-mailbox-id binding) has its own much longer `MAILBOX_TTL_SECONDS` (default 365 days), and that TTL is **sliding**: any `/create`, `/send` or `/read` touching a mailbox renews its full window. An actively-used identity never loses its mailbox; one abandoned for a year is reclaimed automatically. See `worker.js` for the exact accounting.
 - **Rate-limited** per authenticated sender identity, per recipient, and per IP: defense in depth against abuse even from rotating IPs.
@@ -256,7 +273,7 @@ If one KV namespace and one Worker isn't enough, add more shards behind the rout
 
 1. Deploy additional `shard/` Workers (each with its own KV namespace, optionally in different Cloudflare accounts).
 2. In each shard's `wrangler.toml`, set `SHARD_URLS` (the full ring, same order everywhere) and `SELF_URL` (that shard's own URL) so clients can connect directly to their assigned shard and bypass the router's request-rate ceiling.
-3. Set the same `ROUTER_SHARED_SECRET` on every shard and on the router.
+3. Optionally set the same `ROUTER_SHARED_SECRET` on every shard and on the router (it gates `/health` and the router's `/status`/admin routes). Set `ROUTER_SIGNING_PUBLIC` on every shard.
 4. Deploy `router/` with `SHARD_URLS` pointing at every shard.
 
 **Growing the cluster later:** `SHARD_URLS` is append-only. Never reorder or remove existing entries, only add new ones at the end. Set `PRIOR_SHARD_COUNTS` on the router so it can still find mailboxes created under the old shard count (see the rationale in [`router.js`](router/router.js)'s file header). If you forget, existing users show up as "not registered" until they register again. This fallback becomes irrelevant on its own once every pre-resize mailbox has expired under `TTL_SECONDS`.
@@ -265,7 +282,7 @@ If one KV namespace and one Worker isn't enough, add more shards behind the rout
 
 ## Configuration reference
 
-Set as `[vars]` in `wrangler.toml` (all optional, shard defaults shown):
+Set as `[vars]` in `wrangler.toml` (shard defaults shown; only `ROUTER_SIGNING_PUBLIC` is required):
 
 | Variable | Default | Description |
 |---|---|---|
@@ -278,8 +295,11 @@ Set as `[vars]` in `wrangler.toml` (all optional, shard defaults shown):
 | `MAX_SENDS_PER_TARGET` | `60` | Sends per 60 s, keyed by recipient |
 | `MAX_SENDS_PER_IP` | `120` | Sends per 60 s, keyed by IP |
 | `MAX_CREATES_PER_IP` | `20` | Mailbox creations per 60 s, keyed by IP |
+| `MAX_REPLICATES_PER_ORIGIN` | `200` | Replication pushes per 60 s accepted from one origin shard |
+| `ROUTER_SIGNING_PUBLIC` | none (**required**) | Router's public Ed25519 key (hex); verifies capabilities |
+| `ROUTER_URL` | none | Router's public base URL (self-registration only) |
 | `SHARD_URLS` | none | JSON array of shard URLs (multi-shard only) |
-| `SELF_URL` | none | This shard's own URL (multi-shard only) |
+| `SELF_URL` | none | This shard's own URL (multi-shard/self-registration only) |
 
 Router-only variables (see `router/wrangler.toml.example` and the header of `router.js` for defaults):
 
@@ -287,21 +307,21 @@ Router-only variables (see `router/wrangler.toml.example` and the header of `rou
 |---|---|
 | `SHARD_URLS` | The shard ring, append-only |
 | `PRIOR_SHARD_COUNTS` | Historical shard counts, so older mailboxes can still be found after a resize |
-| `REPLICATION_FACTOR` | How many shards hold each mailbox |
-| `ROUTING_TABLE_VERSION` | Bump it when `SHARD_URLS` changes, then trigger `POST /admin/push_routing_table` (or wait for the 5-minute cron) |
-| `SHARD_POW_DIFFICULTY_BITS`, `MAX_REGISTERED_SHARDS` | Proof-of-work difficulty and cap for shard self-registration (`scripts/solve.py`) |
+| `REPLICATION_FACTOR` | How many shards hold each mailbox (default `1`) |
+| `ROUTING_TABLE_VERSION` | Bump it when `SHARD_URLS` changes, then trigger `POST /admin/push_routing_table` (or wait for the next cron push: every 5 minutes for `router/`, every 10 for `combined/`) |
+| `SHARD_POW_DIFFICULTY_BITS`, `MAX_REGISTERED_SHARDS` | Proof-of-work difficulty (default 20 bits) and cap (default 200) for shard self-registration (`scripts/solve.py`) |
 
 Secrets (set via `wrangler secret put`, never in `wrangler.toml`):
 
 | Secret | Required on | Purpose |
 |---|---|---|
-| `SERVER_SECRET` | every shard, and the router | HMAC key for deriving mailbox IDs. **Rotating it orphans every mailbox.** |
-| `ADMIN_SECRET` | every shard | Reserved for admin operations |
-| `ROUTER_SHARED_SECRET` | shards behind a router + the router | Cross-account trust boundary |
-| `ROUTER_SIGNING_KEY` | router | Signs mailbox capabilities |
-| `ROUTER_SIGNING_PUBLIC` | shards | Verifies the router's capabilities (the public half; generated together by `scripts/generate.py`) |
+| `SERVER_SECRET` | the router (or combined Worker) only | HMAC key for deriving mailbox IDs. Shards never see it. **Rotating it orphans every mailbox.** |
+| `ROUTER_SIGNING_KEY` | router (or combined Worker) | Signs mailbox capabilities and the routing table |
+| `ROUTER_SHARED_SECRET` | optional, on the router and shards | Gates `/health` on shards and `/status` and admin routes on the router |
 
-The router also needs a KV binding named `ROUTER_ADMIN_KV`.
+`ROUTER_SIGNING_PUBLIC` is a public **var**, not a secret: set it in `wrangler.toml` on every shard (and the router) to the public half generated together with `ROUTER_SIGNING_KEY` by `scripts/generate.py`.
+
+The router **optionally** takes a KV binding named `ROUTER_ADMIN_KV`; without it, shard topology comes only from `SHARD_URLS` and self-registration is unavailable.
 
 ---
 
@@ -326,6 +346,7 @@ NexTalk-Relay/
 │   │   ├── manifest.json      # Package metadata (manifest.windows.json for .exe)
 │   │   ├── bridge/            # Go stdio-RPC ↔ Relay-JSON bridge (message ops 1–10)
 │   │   ├── wasm/              # Browser (.wasm) package of the extension (loopback queue)
+│   │   ├── easy-install.json  # Easy Install descriptor
 │   │   └── package.sh / package.ps1   # Build nextalk-relay.ntx
 │   ├── build-wasm.mjs         # Build every browser package -> transports/dist (Node only)
 │   ├── tools/                 # .ntx packer, manifest validator, WASM ABI v1 verifier
@@ -334,14 +355,16 @@ NexTalk-Relay/
 │   ├── generate.py            # Generate all Router secrets (SERVER_SECRET, signing keypair)
 │   ├── generate.html          # Browser-based version of the same generator
 │   └── solve.py               # Solve the PoW challenge locally for shard self-registration
+├── registry/                  # Extension-registry publisher list (see its README)
 ├── docs/
-│   └── RELEASING.md           # How to cut a release
+│   ├── RELEASING.md           # How to cut a release
+│   └── SECURITY.md
 └── .github/
     ├── workflows/
-    │   ├── ci.yml             # Syntax check + wrangler dry-run on push/PR
-    │   ├── wasm-extension.yml # Build + verify the browser (.wasm) extension
+    │   ├── ci.yml             # Worker syntax + wrangler dry-run, bridge tests/govulncheck, browser package checks
     │   └── release.yml        # Button-triggered release with auto-generated changelog
     ├── CONTRIBUTING.md
+    ├── FUNDING.yml
     ├── SECURITY.md
     └── PULL_REQUEST_TEMPLATE.md
 ```
@@ -350,7 +373,7 @@ NexTalk-Relay/
 
 ## Releasing
 
-Releases are cut with one button; see [`docs/RELEASING.md`](docs/RELEASING.md). Each immutable release contains the tagged Worker source revision plus six cross-platform `.ntx` courier transport bundles, the browser (`.wasm`) extension bundle, and a SHA-256 checksum file covering all seven. The release notes are generated automatically from the commits included in the release.
+Releases are cut with one button; see [`docs/RELEASING.md`](docs/RELEASING.md). Each immutable release contains the tagged Worker source revision plus six cross-platform `.ntx` courier transport bundles, the browser (`.wasm`) extension bundle, and a SHA-256 checksum file (`nextalk-relay_checksums.txt`) covering all seven. The release notes are generated automatically from the commits included in the release.
 
 ## Interop with the NexTalk transport runtime
 

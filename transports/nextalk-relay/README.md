@@ -309,8 +309,8 @@ node --test test/wasm-package.test.mjs
 
 Every package is validated with NexTalk's manifest rules and checked against
 WASM transport **ABI v1** (exports, sandboxed imports, behaviour) before it is
-written. CI: `.github/workflows/wasm-extension.yml` builds, tests and uploads it
-on every change; `release.yml` attaches it to each release.
+written. CI: `.github/workflows/ci.yml` builds and tests it on every change;
+`release.yml` attaches it to each release.
 
 **What it does, and what it does not.** ABI v1 gives a module linear memory plus
 an optional `ntx.log` import: no sockets, no `fetch`, no filesystem. So
