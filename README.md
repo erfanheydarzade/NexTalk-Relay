@@ -165,7 +165,7 @@ Run the router and shard side by side:
 
 ## API reference
 
-All responses are JSON. CORS is intentionally open (`Access-Control-Allow-Origin: *`), so browser code on other origins can make cross-origin requests. There is no cookie/session authentication. Authentication is endpoint-specific, and `/read` uses a bearer `read_secret`; protect bearer credentials and use HTTPS on untrusted networks. Open CORS does not make bearer secrets safe to expose.
+The JSON API endpoints return JSON (the `OPTIONS` preflight returns 204 and unmatched paths return 404). CORS is intentionally open (`Access-Control-Allow-Origin: *`), so browser code on other origins can make cross-origin requests. There is no cookie/session authentication. Authentication is endpoint-specific, and `/read` uses a bearer `read_secret`; protect bearer credentials and use HTTPS on untrusted networks. Open CORS does not make bearer secrets safe to expose.
 
 ### Shard
 
@@ -238,7 +238,7 @@ Shard self-registration and admin routes (`/server_hello`, `/pow_challenge`, `/r
 
 - **Encrypted payloads, visible metadata.** The relay does not decrypt E2E message contents, but it stores mailbox IDs, timestamps, message envelopes, and sender public keys. For v2 registrations the Shard also receives and stores the mailbox owner's `client_pubkey`; the Shard is therefore not blind to mailbox ownership. The Router holds `SERVER_SECRET` and derives the mailbox ID as `HMAC-SHA256(pubkey, SERVER_SECRET)`. Neither component needs the user's identity private key.
 - **Endpoint-specific authentication.** Client `/register` requests are signed with the owner's Ed25519 key. `/create` is an internal Router-to-Shard operation authorised by a Router-signed capability. `/send` is signed by the sender's Ed25519 key and binds the destination mailbox ID, timestamp, and message hash. `/read` is authorised by possession of the mailbox's `read_secret` bearer; it is not an owner-key signature.
-- **Replay protection is not global.** Shard `/send` requests use a KV replay key derived from the sender public key, timestamp, and signature. Router `/register` currently checks the ±30-second timestamp window but does not persist a consumed-request/replay key; avoid claiming all authenticated operations are replay-proof.
+- **Replay protection is not global.** Shard `/send` requests use a KV replay key derived from the sender public key, timestamp, and signature. Router `/register` currently checks the ±30-second timestamp window but does not persist a consumed-request/replay key. Replaying a captured, still-valid `/register` request mints a new `read_secret` and replaces the Shard's stored hash, so the replaying party can take over mailbox reads. Treat this as a security limitation until the registration flow is made replay-safe.
 - **TLS protects bearer credentials.** `/read` sends `read_secret` as a query parameter and `/register` returns it in the response. Signatures provide authenticity/integrity, not confidentiality. Use HTTPS on untrusted networks; plain HTTP is only appropriate for localhost or a trusted isolated test network.
 - **Burn-after-read.** Reading consumes queued messages by default; `peek=1` is non-consuming.
 - **Two-tier, TTL-bounded storage.** Unread message backlogs expire after `TTL_SECONDS` (default 14 days). Mailbox records have a separate `MAILBOX_TTL_SECONDS` (default 365 days), which slides on `/create`, `/send`, and `/read`; an inactive mailbox expires after this longer period.
@@ -302,7 +302,7 @@ Set topology and version variables in `router/wrangler.toml` (or in `ROUTER_ADMI
 |---|---|---|
 | `SERVER_SECRET` | Router (and `combined/`) | HMAC key for deriving mailbox IDs. Rotating it changes all derived mailbox IDs. |
 | `ROUTER_SIGNING_KEY` | Router (and `combined/`) | Ed25519 private key (PKCS8 base64) used to sign capabilities and routing tables |
-| `ROUTER_SIGNING_PUBLIC` | Shard (and `combined/`) | Public half used to verify Router signatures; configure as a `[vars]` value, not a secret |
+| `ROUTER_SIGNING_PUBLIC` | Router, Shard, and `combined/` | Public half used to verify Router signatures and identify the Router; configure as a `[vars]` value, not a secret |
 | `ROUTER_SHARED_SECRET` | optional on Router and Shards | Optional bearer guard for health/admin endpoints; not required for normal capability verification |
 | `MAILBOX_KV` | Shard and `combined/` | Required KV namespace for mailbox storage |
 | `ROUTER_ADMIN_KV` | optional on Router and `combined/` | Enables dynamic topology/configuration, PoW-gated Shard self-registration, and registered-shard management; static `SHARD_URLS` can be used without it |
