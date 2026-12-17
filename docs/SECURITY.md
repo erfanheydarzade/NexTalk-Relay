@@ -1,8 +1,11 @@
-# NexTalk Relay — HTTP-Independent Security Architecture
+# NexTalk Relay — Request Authentication and Transport Security
 
-NexTalk does not depend on HTTPS for application-level trust.
-HTTPS may be used and is recommended, but the protocol remains
-cryptographically authenticated over plain HTTP.
+Ed25519 signatures and Router-signed capabilities provide request authenticity
+and integrity for specific operations. They do **not** provide confidentiality
+for bearer credentials. In particular, `/read` sends `read_secret` as a query
+parameter and `/register` returns it in the response. HTTPS is required on
+untrusted networks; plain HTTP is appropriate only for localhost or a trusted,
+isolated test network.
 
 ---
 
@@ -10,13 +13,16 @@ cryptographically authenticated over plain HTTP.
 
 > Transport carries bytes. Cryptography establishes identity and trust.
 
-The network is treated as hostile. An attacker who can read, modify,
-replay, redirect, or drop traffic must still be unable to:
+The protocol assumes that networks may be observed, modified, replayed,
+redirected, or disrupted. With HTTPS and uncompromised client/server keys:
 
-- Read end-to-end encrypted message contents.
-- Impersonate a client or relay.
-- Forge routing information or server responses.
-- Replay authenticated requests.
+- Correctly encrypted E2E message contents remain unreadable to the relay.
+- Ed25519 signatures and Router-signed capabilities authenticate the
+  operations that use them.
+- Signed routing tables and optional signed responses detect forgery.
+
+This does **not** make bearer credentials safe over plain HTTP, prevent
+traffic analysis or denial of service, or make every endpoint replay-proof.
 
 ---
 
@@ -153,8 +159,8 @@ The same pattern applies to the Router's `/register` response when a
 
 ## Capability Format (v2)
 
-Router-minted capabilities now bind to the mailbox owner's public key
-and an explicit operation scope:
+Router-minted v2 capabilities bind the mailbox ID, the mailbox owner's
+public key, an explicit operation scope, an expiry, and a nonce:
 
 ```
 cap:v2:{mailbox_id}:{client_pubkey}:{scope}:{cap_exp}:{nonce}
@@ -164,10 +170,19 @@ Where `scope` is one of:
 - `mailbox.create` — authorises `/create` on the shard
 - *(future)* `mailbox.read`, `mailbox.send`
 
-**Properties:**
-- A captured `mailbox.create` capability cannot be repurposed to read.
-- A capability stolen from one client cannot be used by another (pubkey binding).
-- The nonce prevents capability reuse across sessions.
+**What these claims mean in the current implementation:**
+- The `mailbox.create` scope does not authorise `/read` or `/send`.
+- `client_pubkey` is a public key, not a secret. The Router forwards it in
+  the v2 `/create` request and the Shard stores it, so a Shard operator can
+  associate the mailbox with that public key.
+- The signature proves that the Router issued the capability for those
+  claims. The Shard does not require the caller to prove possession of the
+  owner's private key when presenting `/create`; therefore the public-key
+  field should not be described as preventing every use of a copied
+  capability by another party.
+- `cap_nonce` makes capabilities distinct, but the current Shard does not
+  maintain a consumed-nonce cache. It is not a single-use/replay guard by
+  itself.
 
 V1 capabilities (`cap:{mailbox_id}:{read_secret_hash}:{cap_exp}`) are
 still accepted by shards for backward compatibility.
@@ -235,17 +250,33 @@ the attacker must also hold the shard's private key.
 
 ---
 
-## Replay Protection
+## Replay Protection and Known Registration Limitation
 
-Every authenticated send includes:
+### Shard `/send`
 
-- `timestamp` — rejected outside ±MAX\_CLOCK\_SKEW of server time.
-- `signature` — Ed25519 over the full request content.
-- Replay key: `SHA-256(pubkey + ":" + timestamp + ":" + signature)` stored in KV
-  for the duration of the clock-skew window; duplicate submissions are rejected.
+Each authenticated send includes:
 
-Optional `request_id` on send/read ties each signed response uniquely
-to the specific request that triggered it.
+- `timestamp` — rejected outside ±`MAX_CLOCK_SKEW` of server time.
+- `signature` — Ed25519 over the sender, destination mailbox ID, timestamp,
+  and message hash.
+- Replay key — `SHA-256(pubkey + ":" + timestamp + ":" + signature)` stored in
+  `MAILBOX_KV` for the clock-skew window; duplicate submissions are rejected.
+
+### Router `/register` — not replay-safe yet
+
+The Router currently checks that the signed timestamp is within ±30 seconds,
+but it does not persist a consumed-request/replay key. Replaying a captured,
+still-valid `/register` request causes the Router to mint a **new** random
+`read_secret`, send its hash to the Shard (which replaces the previously stored
+hash), and return the new bearer to the caller. A party able to replay such a
+request can therefore obtain mailbox read access and invalidate the owner's
+previous `read_secret`. This is a known security defect; do not treat the
+registration request as replay-protected. The registration flow needs a
+server-side idempotency/nonce mechanism or a client-generated read capability
+whose secret is never returned by the Router.
+
+Optional `request_id` on send/read ties a signed response to the request that
+triggered it; it does not add replay protection to `/register`.
 
 ---
 
@@ -280,6 +311,9 @@ Layer 2 — Transport
 Layer 1 — Network (potentially hostile)
 ```
 
-Security does not collapse when the transport changes from HTTPS to HTTP
-because **identity, authorization, integrity, replay protection, and
-message confidentiality all exist above the transport layer**.
+Changing HTTPS to HTTP does reduce security: signatures can still provide
+integrity for signed payloads, and client-side E2E encryption still protects
+message contents, but HTTP exposes metadata and bearer credentials such as
+`read_secret` to network observers. Use HTTPS for any deployment outside a
+trusted local test environment. Replay protection is endpoint-specific, not
+a universal property of the protocol.
