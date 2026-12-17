@@ -25,8 +25,10 @@
  *
  * Required secret: SERVER_SECRET
  *   HMAC key for mailbox_id = HMAC_SHA256(pubkey, SERVER_SECRET). ONLY the
- *   Router ever holds this. Shards never see it and never see pubkeys in
- *   the mailbox-storage path — see adapter's capability model below.
+ *   Router ever holds this; Shards never receive the HMAC key. Note that
+ *   v2 /create capabilities include client_pubkey, which is forwarded to
+ *   and stored by the Shard. The Shard therefore sees the owner's PUBLIC
+ *   key, but never the owner's private identity key.
  *
  * Required secret: ROUTER_SIGNING_KEY
  *   Ed25519 private key (PKCS8, base64), used to sign routing_table.json
@@ -426,8 +428,9 @@ async function pushRoutingTableToShards(env, shardUrls) {
 // One-time-per-identity. Requires proof of pubkey ownership. Mints the
 // opaque mailbox_id (only the Router can compute this — SERVER_SECRET never
 // leaves the Router) and a random read_secret capability, then asks the
-// owning shard to create the mailbox WITHOUT ever telling the shard the
-// pubkey. The client caches everything in the response forever.
+// owning shard to create the mailbox. The v2 signed capability binds the
+// owner's public key and sends it as client_pubkey, so the Shard does learn
+// the owner's PUBLIC key; the private identity key never leaves the client. The client caches everything in the response forever.
 
 async function handleRegister(request, env, shardUrls) {
   let body
@@ -521,9 +524,8 @@ async function handleRegister(request, env, shardUrls) {
     table_version: await getRoutingTableVersion(env),
   }
 
-  console.log("REGISTER RESPONSE:")
-  console.log(JSON.stringify(response))
-
+  // Do not log the registration response: it contains the mailbox's
+  // read_secret bearer credential.
   // If the client supplied a request_id, wrap the response in a Router-
   // signed envelope so it can verify the response was not fabricated by a
   // MITM who intercepted the HTTP connection.
