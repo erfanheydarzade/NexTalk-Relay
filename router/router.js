@@ -10,9 +10,10 @@
  *      pubkeys registered before a resize) instead of asking the Router
  *      per-request.
  *
- *   2. Once per identity, for POST /register — mints a capability
- *      (opaque mailbox_id + read_secret) and forwards mailbox creation to
- *      the owning shard. The client caches the result forever.
+ *   2. For POST /register when an identity needs a mailbox capability —
+ *      mints an opaque mailbox_id + read_secret and forwards mailbox
+ *      creation to the owning shard. The read_secret is time-limited
+ *      (CAPABILITY_TTL_SECONDS); clients must re-register after expiry.
  *
  *   3. Once per (client, peer) pair, for GET /resolve — tells a SENDER
  *      which opaque mailbox_id/shard a recipient pubkey maps to, without
@@ -425,12 +426,15 @@ async function pushRoutingTableToShards(env, shardUrls) {
 
 // ─── POST /register ──────────────────────────────────────────────────────────
 //
-// One-time-per-identity. Requires proof of pubkey ownership. Mints the
-// opaque mailbox_id (only the Router can compute this — SERVER_SECRET never
-// leaves the Router) and a random read_secret capability, then asks the
-// owning shard to create the mailbox. The v2 signed capability binds the
-// owner's public key and sends it as client_pubkey, so the Shard does learn
-// the owner's PUBLIC key; the private identity key never leaves the client. The client caches everything in the response forever.
+// Requires proof of pubkey ownership. Mints the opaque mailbox_id (only
+// the Router can compute this — SERVER_SECRET never leaves the Router) and
+// a random read_secret capability, then asks the owning shard to create the
+// mailbox. The v2 signed capability includes client_pubkey, so the Shard
+// receives the owner's PUBLIC key; the private identity key never leaves
+// the client. The read_secret expires after CAPABILITY_TTL_SECONDS.
+// IMPORTANT: this handler currently has no replay cache; a captured valid
+// /register request can be replayed within the timestamp window and mint a
+// new read_secret. See docs/SECURITY.md before changing this flow.
 
 async function handleRegister(request, env, shardUrls) {
   let body
@@ -538,11 +542,10 @@ async function handleRegister(request, env, shardUrls) {
 
 // ─── GET /resolve?pubkey=... ─────────────────────────────────────────────────
 //
-// No proof of ownership required — a pubkey is a public mailing address,
-// and knowing where to deliver to it is not itself sensitive (the shard
-// still never learns the mapping; only the sender's own client does, and
-// only for peers it actually messages). Cacheable per-peer, indefinitely,
-// by the caller.
+// No proof of ownership required — a pubkey is a public mailing address.
+// The Router returns the derived mailbox ID and shard location. V2 Shards
+// also store client_pubkey in mailbox records, but do not expose a public-key
+// lookup endpoint. Results are cacheable per peer by the caller.
 //
 // Tries the current era first, then walks PRIOR_SHARD_COUNTS, probing each
 // candidate shard for the mailbox's existence — this is the only place the
