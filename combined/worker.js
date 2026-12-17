@@ -318,8 +318,9 @@ async function localCreate(env, cfg, mailboxId, readSecretHash, capExp, capSig, 
     kvKey,
     JSON.stringify({
       readSecretHash: readSecretHash.toLowerCase(),
-      // clientPubkey stored when a v2 cap was used — enables future read-time
-      // identity verification without the shard learning it from send/routing paths.
+      // clientPubkey stored when a v2 cap was used. This is the owner's
+      // public key, so the Shard can associate the mailbox record with it;
+      // the private identity key remains client-side.
       clientPubkey: v2opts?.clientPubkey ? v2opts.clientPubkey.toLowerCase() : null,
       messages: [],
       createdAt: Date.now(),
@@ -633,9 +634,12 @@ async function verifyCapability(mailboxId, readSecretHash, capExp, capSig, route
 }
 
 // v2 capability format: cap:v2:{mailbox_id}:{client_pubkey}:{scope}:{cap_exp}:{nonce}
-// Binds the capability to the owner's Ed25519 public key and an explicit
-// operation scope so a captured create-cap cannot be repurposed to read,
-// and a capability stolen from one client cannot be used by another.
+// The Router signature binds the public owner key and operation scope to
+// the mailbox ID and expiry. The Shard receives that public key as part of
+// the v2 create request. Scope separation prevents a create capability from
+// authorising read/send operations; the public-key field is not proof of
+// possession of the owner's private key, and the nonce is not consumed by
+// a replay cache.
 async function verifyCapabilityV2(mailboxId, clientPubkey, scope, capExp, nonce, capSig, routerPublicHex) {
   if (Date.now() > Number(capExp)) return false
   const message = `cap:v2:${mailboxId}:${clientPubkey.toLowerCase()}:${scope}:${capExp}:${nonce}`
