@@ -125,11 +125,11 @@ async function sha256Hex(str) {
 }
 
 /**
- * Verifies a Router-minted mailbox capability:
+ * Verifies a legacy v1 Router-minted mailbox capability:
  *   cap:{mailbox_id}:{read_secret_hash}:{cap_exp}
- * signed by ROUTER_SIGNING_PUBLIC. This is what lets a shard trust that a
- * mailbox_id was legitimately assigned, WITHOUT the shard ever learning
- * which pubkey it belongs to — the pubkey never appears in this message.
+ * signed by ROUTER_SIGNING_PUBLIC. The v1 claims do not contain the owner's
+ * public key. Current v2 registrations use verifyCapabilityV2 below and
+ * include client_pubkey, which is stored with the mailbox record.
  */
 async function verifyCapability(mailboxId, readSecretHash, capExp, capSig, routerPublicHex) {
   if (Date.now() > Number(capExp)) return false
@@ -138,10 +138,12 @@ async function verifyCapability(mailboxId, readSecretHash, capExp, capSig, route
 }
 
 // v2 capability format: cap:v2:{mailbox_id}:{client_pubkey}:{scope}:{cap_exp}:{nonce}
-// Binds the capability to the owner's Ed25519 public key and an explicit
-// operation scope (e.g. "mailbox.create") so:
-//   - a captured create-cap cannot be repurposed to read (scope mismatch)
-//   - a capability stolen from one client cannot be used by another (pubkey binding)
+// The Router signature binds the public owner key and operation scope (e.g.
+// "mailbox.create") to the mailbox ID and expiry. The Shard receives that
+// public key as part of the v2 create request. Scope separation prevents a
+// create capability from authorising read/send operations; the public-key
+// field is not a proof of possession of the owner's private key, and the
+// nonce is not consumed by a replay cache.
 async function verifyCapabilityV2(mailboxId, clientPubkey, scope, capExp, nonce, capSig, routerPublicHex) {
   if (Date.now() > Number(capExp)) return false
   const message = `cap:v2:${mailboxId}:${clientPubkey.toLowerCase()}:${scope}:${capExp}:${nonce}`
