@@ -275,6 +275,24 @@ executable, so a new `nextalk.exe` does not update it.
 
 ---
 
+
+## Easy Install
+
+This transport publishes `easy-install.json` beside its source manifest. The
+descriptor uses NexTalk Easy Install contract v1 and lists the exact native
+and browser release assets, checksum file, capabilities and permissions.
+
+The native flow installs the package disabled, asks for the Router URL, saves
+that typed configuration, then requires separate confirmation to enable the
+transport and register the active identity. The browser artifact is
+`nextalk-relay-wasm`, an in-tab loopback demonstration only. It does **not**
+connect to your deployed Router or shard; use the native package for a real
+remote Relay connection.
+
+Easy Install installs the client transport. You still need to deploy a Router
+with at least one shard (or the combined Worker) separately. See the NexTalk
+repository's `docs/plugin-installers.md` for the shared v1 contract.
+
 ## Browser (WebAssembly) package
 
 NexTalk's browser build cannot spawn processes or touch a filesystem, so it only
