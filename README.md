@@ -5,13 +5,13 @@
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Cloudflare Workers](https://img.shields.io/badge/runtime-Cloudflare%20Workers-f38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 
-> The Cloudflare Workers relay backend for [NexTalk](https://github.com/erfanheydarzade/NexTalk) — an anonymous, one-time, burn-after-read mailbox service that NexTalk clients use to exchange encrypted handshake and message envelopes.
+> The Cloudflare Workers relay backend for [NexTalk](https://github.com/erfanheydarzade/NexTalk) — a pseudonymous, TTL-bounded mailbox relay that NexTalk clients use to exchange end-to-end encrypted handshake and message envelopes.
 
-NexTalk-Relay is **not a chat server**. It never sees plaintext, never stores identities, and doesn't know who's talking to whom beyond a pubkey-derived mailbox ID. It's a thin, authenticated, self-expiring mailbox: clients drop encrypted envelopes off, other clients pick them up, and the relay forgets everything on read or TTL expiry, whichever comes first.
+NexTalk-Relay is **not a chat server** and does not decrypt end-to-end encrypted payloads. It does store routing and delivery metadata, including sender public keys. For v2 mailbox creation, the Router also sends `client_pubkey` to the Shard as part of the signed create capability, and the Shard stores that public key with the mailbox. The service does not need or receive users' identity private keys. Message backlogs are burn-after-read by default and TTL-bounded; mailbox records have a separate, longer sliding TTL.
 
 - [Prebuilt packages](#prebuilt-packages-no-build-needed) · [Which setup do I need?](#which-setup-do-i-need)
 - [Troubleshooting](#troubleshooting)
-- [Quick start: standalone shard](#quick-start-standalone-shard) · [Quick start: chat by peer ID (`.ntx`)](#quick-start-chat-by-peer-id-with-the-ntx-transport)
+- [Quick start: shard component](#quick-start-shard-component-not-a-client-endpoint) · [Quick start: chat by peer ID (`.ntx`)](#quick-start-chat-by-peer-id-with-the-ntx-transport)
 - [Local development](#local-development) · [API reference](#api-reference)
 - [Security model](#security-model) · [Scaling to multiple shards](#scaling-to-multiple-shards)
 - [Configuration reference](#configuration-reference) · [Repository structure](#repository-structure) · [Releasing](#releasing)
@@ -27,13 +27,13 @@ NexTalk client A  ──encrypt──▶  NexTalk-Relay  ──burn-after-read�
       (Go)                    (Cloudflare Worker)                        (Go)
 ```
 
-The relay only ever sees ciphertext-shaped JSON envelopes and the sender's Ed25519 public key. It cannot decrypt anything, and every request is signature-authenticated to stop spoofing and replay.
+The Shard stores opaque message envelopes plus delivery metadata such as mailbox IDs and sender public keys; v2 mailbox creation also supplies the mailbox owner's public key to the Shard. It cannot decrypt correctly implemented E2E ciphertext. Authentication depends on the endpoint: clients sign `/register` and `/send`, the Router signs `/create` capabilities, and `/read` uses a bearer `read_secret`.
 
 ---
 
 ## Prebuilt packages (no build needed)
 
-The NexTalk transport (`.ntx`) is already built for you. Download it from the [**Releases page**](https://github.com/erfanheydarzade/NexTalk-Relay/releases/latest): there is one `.ntx` per OS/CPU, a browser `.wasm` demo package, and a SHA-256 checksum file. You only need Go if you want to change the bridge. Install steps are in the [quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport).
+The NexTalk transport (`.ntx`) is already built for you. Download it from the [**Releases page**](https://github.com/erfanheydarzade/NexTalk-Relay/releases/latest): there are native `.ntx` packages for supported OS/CPU targets and a browser package named `nextalk-relay-wasm_{version}_browser.ntx`. That browser artifact is an in-tab loopback demonstration only; it does not connect to a Router or remote Shard. A SHA-256 checksum file is included. You only need Go if you want to change the native bridge. Install steps are in the [quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport).
 
 The Cloudflare Workers (shard, router, combined) are deployed from this repo's source with `wrangler`; the releases also include the tagged Worker source.
 
@@ -45,20 +45,20 @@ This repo contains **three deployables**: a **shard** (stores mailboxes), a **ro
 
 | I want to… | Deploy | Client side |
 |---|---|---|
-| Try it, or use the built-in `worker` mode of the NexTalk CLI | **Shard** only | `nextalk worker listen` with `WORKER_URL` pointing at the shard |
-| Chat by **peer ID** (`peer connect <id>`, `message send`) through the installable NexTalk transport | **Router + shard**, or the **combined** Worker | Install `nextalk-relay.ntx`, then `transport register-identity` ([quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport)) |
+| Use the built-in `worker` mode of the NexTalk CLI | **Router + shard**, or the **combined** Worker | Set `WORKER_URL` to the Router URL or combined Worker URL; do not point it at a bare Shard |
+| Chat by **peer ID** (`peer connect <id>`, `message send`) through the installable NexTalk transport | **Router + shard**, or the **combined** Worker | Install `nextalk-relay.ntx`, then set `router_url` to the Router or combined Worker URL ([quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport)) |
 | Scale beyond one KV namespace, possibly across Cloudflare accounts | Several **shards** + one **router** | Same as above ([scaling](#scaling-to-multiple-shards)) |
 
 The `.ntx` transport needs the **router**: its `register` and `resolve` calls go to the router, not to a bare shard.
 
 ---
 
-## Quick start: standalone shard
+## Quick start: shard component (not a client endpoint)
 
-The fastest path to a working relay for personal use or testing.
+A Shard is the storage component, not a complete NexTalk client endpoint. The built-in `nextalk worker` client and the installable `.ntx` transport call Router endpoints (`/register` and `/resolve`), so they need a Router in front of one or more Shards, or the single-Worker `combined/` deployment. A bare Shard URL is not a valid `WORKER_URL` or `router_url`.
 
 ### 1. Prerequisites
-- A [Cloudflare account](https://dash.cloudflare.com/sign-up) (free tier is enough)
+- A [Cloudflare account](https://dash.cloudflare.com/sign-up)
 - [Node.js](https://nodejs.org/) and `npm`
 - [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/): `npm install -g wrangler`
 
@@ -66,29 +66,25 @@ The fastest path to a working relay for personal use or testing.
 ```bash
 git clone https://github.com/erfanheydarzade/NexTalk-Relay.git
 cd NexTalk-Relay/shard
-
 cp wrangler.toml.example wrangler.toml
 ```
 
-### 3. Create the KV namespace
+### 3. Create the Shard KV namespace
 ```bash
 wrangler kv namespace create MAILBOX_KV
 ```
 Copy the returned `id` into `wrangler.toml` under `[[kv_namespaces]]`.
 
-### 4. Set required secrets
-```bash
-wrangler secret put SERVER_SECRET
-wrangler secret put ADMIN_SECRET
-```
-`SERVER_SECRET` derives mailbox IDs from public keys via HMAC, so treat it like any other credential and **don't rotate it casually**: changing it orphans every existing mailbox. `ADMIN_SECRET` is reserved for future admin operations.
+### 4. Configure the Router public key
+Set `ROUTER_SIGNING_PUBLIC` in the Shard's `[vars]` to the Router operator's 32-byte Ed25519 public key (hex). The Router operator can obtain it from `scripts/generate.py`. The Shard needs this public key to verify Router-signed mailbox capabilities and routing tables. It does **not** need `SERVER_SECRET` or `ADMIN_SECRET`.
 
-### 5. Deploy
+`ROUTER_SHARED_SECRET` is optional on a Shard; set it only when you want to protect `/health` with a bearer token. It is not the mailbox-capability trust mechanism.
+
+### 5. Deploy and connect it to a Router
 ```bash
 wrangler deploy
 ```
-
-You now have a working relay at `https://<your-worker-name>.<your-subdomain>.workers.dev`. Point your NexTalk client's worker config at this URL.
+Add the resulting Shard URL to the Router's `SHARD_URLS` configuration, or configure `ROUTER_URL` and `SELF_URL` for PoW-gated self-registration (the Router must have `ROUTER_ADMIN_KV` for self-registration). For a complete client setup, follow the [peer-ID quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport).
 
 ---
 
@@ -163,46 +159,49 @@ Run the router and shard side by side:
 
 - Set the shard's `SELF_URL` and the router's `SHARD_URLS` to the `8788` address.
 - `wrangler dev` keeps its data under `.wrangler/state`. Deleting it, or changing `SERVER_SECRET`, invalidates every registration. Clear NexTalk's stale attachments and register again.
-- A standalone shard on its own serves the same routes on `http://localhost:8787`.
+- A bare Shard can serve its component routes locally, but it does not implement the Router's `/register` or `/resolve` endpoints. Use the Router URL (or combined Worker URL) as `WORKER_URL` in the built-in client.
 
 ---
 
 ## API reference
 
-All responses are JSON. CORS is intentionally open (`Access-Control-Allow-Origin: *`): there is no cookie/session state, and every write is authenticated by a per-request Ed25519 signature, so there is nothing for a foreign origin to steal.
+All responses are JSON. CORS is intentionally open (`Access-Control-Allow-Origin: *`), so browser code on other origins can make cross-origin requests. There is no cookie/session authentication. Authentication is endpoint-specific, and `/read` uses a bearer `read_secret`; protect bearer credentials and use HTTPS on untrusted networks. Open CORS does not make bearer secrets safe to expose.
 
 ### Shard
 
-#### `POST /create`
-Create (or no-op if it already exists) a mailbox for a pubkey.
+#### `POST /create` (internal Router → Shard)
+This is **not** the client registration endpoint. The Router calls it after validating the client's signed `POST /register` request. The Shard accepts only a Router-signed capability. In v2 the request includes `client_pubkey`, which the Shard stores with the mailbox; do not assume the Shard is blind to the mailbox owner's public key.
 
 ```jsonc
-// Request body
+// Simplified v2 request body; the Router also supplies replica_shard_urls.
 {
-  "pubkey": "<64-char lowercase hex Ed25519 pubkey>",
-  "timestamp": "<unix ms as string>",
-  "signature": "<128-char hex Ed25519 signature over 'pubkey:timestamp'>"
+  "mailbox_id": "<HMAC-derived mailbox ID>",
+  "read_secret_hash": "<64-char SHA-256 hex>",
+  "cap_exp": 0,
+  "cap_sig": "<Router Ed25519 signature>",
+  "cap_version": 2,
+  "client_pubkey": "<64-char owner public key>",
+  "cap_nonce": "<capability nonce>"
 }
 ```
 ```jsonc
-// Response. expires_in reflects MAILBOX_TTL_SECONDS (the mailbox record's
-// sliding TTL), not the shorter message-backlog TTL
-{ "read_token": "<mailbox id>", "expires_in": 31536000, "created": true }
+// Internal Shard response
+{ "mailbox_id": "<mailbox ID>", "expires_in": 31536000, "created": true }
 ```
-Calling `/create` again on an existing mailbox is not an error. It counts as activity and slides the mailbox's TTL forward, same as `/send` or `/read`.
+The mailbox TTL is refreshed on creation/re-registration; this route is called by the Router, not directly by NexTalk clients.
 
 #### `POST /send`
-Deliver an encrypted envelope to a recipient's mailbox. The signature binds sender identity to this exact recipient and message content, so a captured signature can't be replayed elsewhere.
+Deliver an opaque message envelope to the destination mailbox. The sender's Ed25519 signature binds the sender public key, destination mailbox ID, timestamp, and SHA-256 of the message; it does not sign the recipient public key directly (the destination is represented by `mailbox_id`).
 
 ```jsonc
 // Request body
 {
-  "pubkey": "<recipient's 64-char hex pubkey>",
-  "message": "<ciphertext / JSON envelope as a string>",
+  "mailbox_id": "<destination mailbox ID>",
+  "message": "<encrypted envelope as a string>",
   "sender": {
-    "pubkey": "<sender's 64-char hex pubkey>",
-    "timestamp": "<unix ms as string>",
-    "signature": "<hex sig over 'send:<senderPubkey>:<recipientPubkey>:<timestamp>:<sha256(message)>'>"
+    "pubkey": "<sender's 64-char hex Ed25519 public key>",
+    "timestamp": "<unix ms as a string>",
+    "signature": "<signature over send:<senderPubkey>:<mailboxId>:<timestamp>:<sha256(message)>>"
   }
 }
 ```
@@ -211,8 +210,8 @@ Deliver an encrypted envelope to a recipient's mailbox. The signature binds send
 { "success": true, "queued": 3 }
 ```
 
-#### `GET /read?pubkey=&timestamp=&signature=&peek=`
-Burn-after-read by default: fetching a mailbox empties it. Pass `peek=1` to read without consuming.
+#### `GET /read?mailbox_id=&read_secret=&peek=&request_id=`
+The caller presents the mailbox ID and its 32-byte bearer `read_secret`. By default this consumes the queued messages; pass `peek=1` to inspect without consuming. Treat `read_secret` like a password and send it only over HTTPS outside localhost/trusted development networks.
 
 ```jsonc
 // Response
@@ -226,7 +225,7 @@ Liveness + KV-reachability probe. If `ROUTER_SHARED_SECRET` is set, requires `Au
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /register` | Prove ownership of a pubkey (Ed25519 signature over `register:<pubkey>:<timestamp>`, ±30 s). The router mints the opaque `mailbox_id` and a random `read_secret` capability, then asks the owning shard to create the mailbox **without telling the shard the pubkey**. Clients cache the response. Safe to repeat for the same pubkey. |
+| `POST /register` | Client proves possession of an Ed25519 identity key (signature over `register:<pubkey>:<timestamp>`, ±30 s). Router derives `mailbox_id`, mints a `read_secret`, and creates the mailbox through a Router-signed `/create` capability. The v2 capability includes `client_pubkey`, which is forwarded to and stored by the Shard. The client must protect the returned `read_secret`. |
 | `GET /resolve?pubkey=<64-hex>` | Where does this pubkey's mailbox live? No ownership proof needed: a pubkey is a public address. Returns `mailbox_id`, `shard_url`, replicas and era. If the router can't confirm the mailbox exists on any known era it still answers, but with a `note` saying so, which is what the NexTalk client reports as "not registered". |
 | `GET /routing_table.json` | The signed routing table (shard list, version). |
 | `GET /status` | Aggregate health of every configured shard. |
@@ -237,16 +236,16 @@ Shard self-registration and admin routes (`/server_hello`, `/pow_challenge`, `/r
 
 ## Security model
 
-- **No plaintext, ever.** The relay stores whatever opaque string a client sends as `message`; it has no keys to decrypt anything.
-- **Mailbox IDs are not public keys.** IDs are `HMAC-SHA256(pubkey, SERVER_SECRET)`, so knowing someone's pubkey doesn't let you enumerate or guess their mailbox ID without the server secret. Behind a router, the shard never learns the pubkey at all.
-- **Every write is signed.** `/create`, `/send` and the router's `/register` require an Ed25519 signature over a specific, purpose-bound message. This stops both spoofed sends and replaying a captured request against a different recipient.
-- **Replay protection.** Every `(pubkey, timestamp, signature)` triple is cached in KV for the clock-skew window, so it can't be reused even if intercepted.
-- **Burn-after-read.** Reading a mailbox empties it by default; nothing lingers longer than necessary.
-- **Two-tier, TTL-bounded storage.** Unread message backlogs expire after `TTL_SECONDS` (default 14 days) of no one reading them, independent of the mailbox itself. The mailbox record (its pubkey-to-mailbox-id binding) has its own much longer `MAILBOX_TTL_SECONDS` (default 365 days), and that TTL is **sliding**: any `/create`, `/send` or `/read` touching a mailbox renews its full window. An actively-used identity never loses its mailbox; one abandoned for a year is reclaimed automatically. See `worker.js` for the exact accounting.
-- **Rate-limited** per authenticated sender identity, per recipient, and per IP: defense in depth against abuse even from rotating IPs.
-- **Cross-account trust** (router ↔ shards) is a single shared bearer secret (`ROUTER_SHARED_SECRET`) over HTTPS, since Cloudflare Service Bindings don't work across accounts.
+- **Encrypted payloads, visible metadata.** The relay does not decrypt E2E message contents, but it stores mailbox IDs, timestamps, message envelopes, and sender public keys. For v2 registrations the Shard also receives and stores the mailbox owner's `client_pubkey`; the Shard is therefore not blind to mailbox ownership. The Router holds `SERVER_SECRET` and derives the mailbox ID as `HMAC-SHA256(pubkey, SERVER_SECRET)`. Neither component needs the user's identity private key.
+- **Endpoint-specific authentication.** Client `/register` requests are signed with the owner's Ed25519 key. `/create` is an internal Router-to-Shard operation authorised by a Router-signed capability. `/send` is signed by the sender's Ed25519 key and binds the destination mailbox ID, timestamp, and message hash. `/read` is authorised by possession of the mailbox's `read_secret` bearer; it is not an owner-key signature.
+- **Replay protection is not global.** Shard `/send` requests use a KV replay key derived from the sender public key, timestamp, and signature. Router `/register` currently checks the ±30-second timestamp window but does not persist a consumed-request/replay key; avoid claiming all authenticated operations are replay-proof.
+- **TLS protects bearer credentials.** `/read` sends `read_secret` as a query parameter and `/register` returns it in the response. Signatures provide authenticity/integrity, not confidentiality. Use HTTPS on untrusted networks; plain HTTP is only appropriate for localhost or a trusted isolated test network.
+- **Burn-after-read.** Reading consumes queued messages by default; `peek=1` is non-consuming.
+- **Two-tier, TTL-bounded storage.** Unread message backlogs expire after `TTL_SECONDS` (default 14 days). Mailbox records have a separate `MAILBOX_TTL_SECONDS` (default 365 days), which slides on `/create`, `/send`, and `/read`; an inactive mailbox expires after this longer period.
+- **Rate limits.** Sends are rate-limited per sender, destination mailbox, and IP; read and create paths also have IP-based limits.
+- **Router-to-Shard trust.** The Router authorises mailbox creation and signs routing information; Shards verify those signatures with `ROUTER_SIGNING_PUBLIC`. `ROUTER_SHARED_SECRET` is optional and is used to gate health/admin endpoints, not as the primary mailbox-capability trust mechanism.
 
-This is a relay, not a security boundary for message *content*. That guarantee comes entirely from NexTalk's client-side end-to-end encryption. The relay's job is transport availability and metadata minimization, not confidentiality of payloads (which it can't read anyway).
+The relay is a transport and storage service, not a security boundary for message contents. End-to-end encryption is provided by the NexTalk client. The service still exposes metadata and bearer credentials must be protected.
 
 ---
 
@@ -255,53 +254,60 @@ This is a relay, not a security boundary for message *content*. That guarantee c
 If one KV namespace and one Worker isn't enough, add more shards behind the router:
 
 1. Deploy additional `shard/` Workers (each with its own KV namespace, optionally in different Cloudflare accounts).
-2. In each shard's `wrangler.toml`, set `SHARD_URLS` (the full ring, same order everywhere) and `SELF_URL` (that shard's own URL) so clients can connect directly to their assigned shard and bypass the router's request-rate ceiling.
-3. Set the same `ROUTER_SHARED_SECRET` on every shard and on the router.
-4. Deploy `router/` with `SHARD_URLS` pointing at every shard.
+2. In each Shard's `wrangler.toml`, set `SELF_URL` to that Shard's public URL. Set `ROUTER_URL` as well only when using PoW-gated self-registration; this requires `ROUTER_ADMIN_KV` on the Router.
+3. In the Router's `wrangler.toml`, set `SHARD_URLS` to the ordered shard URL list (or use the Router's dynamic registered-shard configuration). The Router's `SHARD_URLS` list is not a Shard setting.
+4. `ROUTER_SHARED_SECRET` is optional. Configure the same value on Router and Shards only when you want to protect health/admin endpoints with a bearer token; normal mailbox-capability verification uses Ed25519 Router signatures.
 
-**Growing the cluster later:** `SHARD_URLS` is append-only. Never reorder or remove existing entries, only add new ones at the end. Set `PRIOR_SHARD_COUNTS` on the router so it can still find mailboxes created under the old shard count (see the rationale in [`router.js`](router/router.js)'s file header). If you forget, existing users show up as "not registered" until they register again. This fallback becomes irrelevant on its own once every pre-resize mailbox has expired under `TTL_SECONDS`.
+**Growing the cluster later:** `SHARD_URLS` is append-only. Never reorder or remove existing entries, only add new ones at the end. Set `PRIOR_SHARD_COUNTS` on the router so it can still find mailboxes created under the old shard count (see the rationale in [`router.js`](router/router.js)'s file header). If you forget, existing users show up as "not registered" until they register again. This fallback becomes irrelevant once every pre-resize mailbox record has expired under `MAILBOX_TTL_SECONDS` (default 365 days, sliding); the shorter `TTL_SECONDS` controls message backlogs, not mailbox-record lifetime.
 
 ---
 
 ## Configuration reference
 
-Set as `[vars]` in `wrangler.toml` (all optional, shard defaults shown):
+### Shard settings
+
+Set these in `shard/wrangler.toml` (the example lists defaults for tunable values):
 
 | Variable | Default | Description |
 |---|---|---|
-| `MAX_MESSAGES` | `50` | Max queued messages per mailbox |
-| `MAX_MSG_BYTES` | `32768` | Max size of a single message body |
-| `TTL_SECONDS` | `1209600` (14 days) | Unread **message backlog** TTL: clears unclaimed queued messages, does not delete the mailbox |
-| `MAILBOX_TTL_SECONDS` | `31536000` (365 days) | Whole **mailbox record** TTL: sliding, renewed on every `/create`, `/send`, `/read` |
-| `MAX_CLOCK_SKEW` | `30000` (30 s) | Allowed timestamp drift / replay window |
+| `ROUTER_SIGNING_PUBLIC` | required | Router's 32-byte Ed25519 public key (hex); verifies Router-signed capabilities and routing tables |
+| `MAX_MESSAGES` | `50` | Maximum queued messages per mailbox |
+| `MAX_MSG_BYTES` | `32768` | Maximum message-body size in bytes |
+| `TTL_SECONDS` | `1209600` (14 days) | Unread message-backlog TTL; does not delete the mailbox record |
+| `MAILBOX_TTL_SECONDS` | `31536000` (365 days) | Sliding mailbox-record TTL; refreshed on `/create`, `/send`, and `/read` |
+| `MAX_CLOCK_SKEW` | `30000` (30 s) | Allowed timestamp drift for signed sends |
 | `MAX_SENDS_PER_SENDER` | `30` | Sends per 60 s, keyed by sender identity |
-| `MAX_SENDS_PER_TARGET` | `60` | Sends per 60 s, keyed by recipient |
+| `MAX_SENDS_PER_TARGET` | `60` | Sends per 60 s, keyed by destination mailbox |
 | `MAX_SENDS_PER_IP` | `120` | Sends per 60 s, keyed by IP |
-| `MAX_CREATES_PER_IP` | `20` | Mailbox creations per 60 s, keyed by IP |
-| `SHARD_URLS` | none | JSON array of shard URLs (multi-shard only) |
-| `SELF_URL` | none | This shard's own URL (multi-shard only) |
+| `MAX_CREATES_PER_IP` | `20` | Creates per 60 s, keyed by IP |
+| `MAX_REPLICATES_PER_ORIGIN` | `200` | Replicate requests per origin shard per 60 s |
+| `SELF_URL` | unset | This Shard's public URL; used for self-registration and identifying itself in replication |
+| `ROUTER_URL` | unset | Router URL; enables PoW-gated self-registration with `SELF_URL` |
 
-Router-only variables (see `router/wrangler.toml.example` and the header of `router.js` for defaults):
+### Router settings
+
+Set topology and version variables in `router/wrangler.toml` (or in `ROUTER_ADMIN_KV` when using dynamic configuration):
 
 | Variable | Purpose |
 |---|---|
-| `SHARD_URLS` | The shard ring, append-only |
-| `PRIOR_SHARD_COUNTS` | Historical shard counts, so older mailboxes can still be found after a resize |
-| `REPLICATION_FACTOR` | How many shards hold each mailbox |
-| `ROUTING_TABLE_VERSION` | Bump it when `SHARD_URLS` changes, then trigger `POST /admin/push_routing_table` (or wait for the 5-minute cron) |
-| `SHARD_POW_DIFFICULTY_BITS`, `MAX_REGISTERED_SHARDS` | Proof-of-work difficulty and cap for shard self-registration (`scripts/solve.py`) |
+| `SHARD_URLS` | Ordered shard ring; append-only |
+| `PRIOR_SHARD_COUNTS` | Historical shard counts for resolving mailboxes after a resize |
+| `REPLICATION_FACTOR` | Number of shards assigned to each mailbox |
+| `ROUTING_TABLE_VERSION` | Increment when topology changes; the Router pushes updated signed tables on its configured cron or via `/admin/push_routing_table` |
+| `SHARD_POW_DIFFICULTY_BITS`, `MAX_REGISTERED_SHARDS` | PoW difficulty and cap for shard self-registration |
 
-Secrets (set via `wrangler secret put`, never in `wrangler.toml`):
+### Secrets and KV bindings
 
-| Secret | Required on | Purpose |
+| Name | Required on | Purpose |
 |---|---|---|
-| `SERVER_SECRET` | every shard, and the router | HMAC key for deriving mailbox IDs. **Rotating it orphans every mailbox.** |
-| `ADMIN_SECRET` | every shard | Reserved for admin operations |
-| `ROUTER_SHARED_SECRET` | shards behind a router + the router | Cross-account trust boundary |
-| `ROUTER_SIGNING_KEY` | router | Signs mailbox capabilities |
-| `ROUTER_SIGNING_PUBLIC` | shards | Verifies the router's capabilities (the public half; generated together by `scripts/generate.py`) |
+| `SERVER_SECRET` | Router (and `combined/`) | HMAC key for deriving mailbox IDs. Rotating it changes all derived mailbox IDs. |
+| `ROUTER_SIGNING_KEY` | Router (and `combined/`) | Ed25519 private key (PKCS8 base64) used to sign capabilities and routing tables |
+| `ROUTER_SIGNING_PUBLIC` | Shard (and `combined/`) | Public half used to verify Router signatures; configure as a `[vars]` value, not a secret |
+| `ROUTER_SHARED_SECRET` | optional on Router and Shards | Optional bearer guard for health/admin endpoints; not required for normal capability verification |
+| `MAILBOX_KV` | Shard and `combined/` | Required KV namespace for mailbox storage |
+| `ROUTER_ADMIN_KV` | optional on Router and `combined/` | Enables dynamic topology/configuration, PoW-gated Shard self-registration, and registered-shard management; static `SHARD_URLS` can be used without it |
 
-The router also needs a KV binding named `ROUTER_ADMIN_KV`.
+Do not set `SERVER_SECRET` or `ADMIN_SECRET` on a standalone Shard. This codebase does not require an `ADMIN_SECRET` for the current Shard or Router implementations.
 
 ---
 
@@ -356,7 +362,7 @@ Releases are cut with one button; see [`docs/RELEASING.md`](docs/RELEASING.md). 
 
 NexTalk clients reach this relay in two ways, and both flow through the same shared dispatch (`internal/dispatch`) as every external transport, so an offer, answer or message behaves identically no matter which transport carried it:
 
-- the built-in **`worker`** transport (`WORKER_URL`): talks to a shard directly (`nextalk worker listen`);
+- the built-in **`worker`** transport (`WORKER_URL`): uses the Router for `/register` and `/resolve`, then talks directly to the selected Shards for message send/receive;
 - the installable **`nextalk-relay`** transport (`.ntx`): talks to the router and shards ([quick start](#quick-start-chat-by-peer-id-with-the-ntx-transport)). It is message-only and uses the same pattern as FileRelay's `transports/filerelay/`.
 
 This relay stays the JSON API above. The binary-first [FileRelay](https://github.com/erfanheydarzade/NexTalk-FileRelay) is a separate transport with its own repo, wire protocol and runnable server (`filerelayd`). You can run both side by side during migration (`nextalk worker listen` for this relay, `nextalk transport poll filerelay` for FileRelay), with history shared per identity.
