@@ -2,12 +2,17 @@
  * Anonymous One-Time Mailbox — Cloudflare Worker (shard node)  (v2)
  *
  * This node is a "dumb", untrusted, community-hostable storage shard. It
- * NEVER learns which pubkey owns a mailbox. It knows only:
+ * never receives users' private identity keys or the Router's SERVER_SECRET.
+ * It does store:
  *
- *   - opaque mailbox_id values, minted and signed by the Router
- *   - a read_secret_hash per mailbox (a capability check, not an identity)
- *   - sender pubkeys on individual /send calls (needed for anti-spam;
- *     this is the sender's own disclosed identity, not the recipient's)
+ *   - opaque mailbox_id values, minted by the Router
+ *   - the mailbox owner's PUBLIC key in v2 create records (client_pubkey)
+ *   - a read_secret_hash per mailbox (a bearer-capability verifier)
+ *   - sender public keys on individual /send records (for anti-spam)
+ *
+ * Because v2 /create includes client_pubkey, a Shard operator can associate
+ * a mailbox record with its owner's public key. Do not describe the Shard as
+ * blind to mailbox-owner identity.
  *
  * Required var:    ROUTER_SIGNING_PUBLIC  (hex, 32-byte Ed25519 public key)
  *   Used to verify that a /create request's capability was genuinely minted
@@ -348,9 +353,10 @@ function isBacklogStale(enqueuedAt, ttlSeconds) {
 // ─── Route handlers ───────────────────────────────────────────────────────────
 
 /**
- * /create — called ONLY by the Router, never directly by a client. Body
- * carries a Router-signed capability over an opaque mailbox_id; this shard
- * never sees, and never needs to see, the pubkey that owns it.
+ * /create — called by the Router, not by normal NexTalk clients. Body
+ * carries a Router-signed capability. In v2, client_pubkey is one of the
+ * signed claims and is stored with the mailbox, so the Shard receives the
+ * owner's public key (but not the private identity key or SERVER_SECRET).
  */
 async function handleCreate(request, env, cfg) {
   let body
@@ -420,9 +426,9 @@ async function handleCreate(request, env, cfg) {
     kvKey,
     JSON.stringify({
       readSecretHash: readSecretHash.toLowerCase(),
-      // clientPubkey is stored when a v2 capability was used. It enables
-      // future read-time identity verification without the shard ever
-      // learning the pubkey from routing or send paths.
+      // clientPubkey is part of the v2 Router-signed capability. The Shard
+      // sees and stores this public key; the owner's private identity key
+      // remains only on the client.
       clientPubkey: (Number(capVersion) === 2 && clientPubkey) ? clientPubkey.toLowerCase() : null,
       messages: [],
       createdAt: Date.now(),
