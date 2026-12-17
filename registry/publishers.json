@@ -4,7 +4,11 @@
     {
       "id": "nextalk",
       "name": "NexTalk Project",
-      "keys": []
+      "keys": [{
+          "id": "nextalk-2026-01",
+          "public_key": "WlEhKKrjMfbRPtqbKqtKUoJUlcmkzp8Gc4ZDBIVuIa4=",
+          "status": "active"
+        }]
     }
   ]
 }
