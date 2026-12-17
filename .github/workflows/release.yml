@@ -706,7 +706,48 @@ jobs:
         run: |
           set -euo pipefail
 
-          gh release verify "$TAG" --repo "${GITHUB_REPOSITORY}"
+          # GitHub creates the release attestation asynchronously after publishing.
+          # Retry only while the attestation has not appeared; fail immediately for
+          # signature, integrity, authentication, or other verification errors.
+          deadline=$((SECONDS + 180))
+          delay=2
+          attempt=1
+
+          while true; do
+            if output="$(gh release verify "$TAG" --repo "${GITHUB_REPOSITORY}" 2>&1)"; then
+              printf '%s\n' "$output"
+              break
+            fi
+
+            printf '%s\n' "$output"
+
+            if ! grep -Eq 'no attestations for tag|no attestations found for release' <<< "$output"; then
+              echo "::error::Release attestation verification failed for a reason other than delayed availability."
+              exit 1
+            fi
+
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then
+              echo "::error::GitHub did not make the release attestation available within 180 seconds."
+              exit 1
+            fi
+
+            sleep_for=$delay
+            if (( sleep_for > remaining )); then
+              sleep_for=$remaining
+            fi
+
+            echo "Release attestation is not available yet; retrying attempt $((attempt + 1)) in ${sleep_for}s."
+            sleep "$sleep_for"
+
+            if (( delay < 20 )); then
+              delay=$((delay * 2))
+              if (( delay > 20 )); then
+                delay=20
+              fi
+            fi
+            attempt=$((attempt + 1))
+          done
 
       - name: Cleanup draft release after failure
         if: ${{ (failure() || cancelled()) && steps.prepare.outputs.created == 'true' }}
